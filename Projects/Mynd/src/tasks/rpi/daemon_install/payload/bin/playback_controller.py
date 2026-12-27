@@ -95,6 +95,41 @@ class PlaybackController:
             self.logger.error("Moode client is not initialized")
             return VolumeActionResult(False, error_pb.Code.OperationFailed)
 
+        # MYNDBERRY_SOLOIST_VOLUME
+        moode = self.daemon.moode
+        try:
+            async with moode.session.get(
+                moode.base_url + '/command/',
+                params={'cmd': 'get_volume'}, timeout=2
+            ) as response:
+                state = await response.json(content_type=None)
+        except Exception:
+            state = {}
+
+        if isinstance(state, dict) and state.get('source') == 'soloist':
+            up = action == audio_pb.VolumeControl.VolumeControlAction.VOLUME_UP
+            down = action == audio_pb.VolumeControl.VolumeControlAction.VOLUME_DOWN
+            if not (up or down) or not state.get('can_volume'):
+                return VolumeActionResult(False, error_pb.Code.OperationFailed)
+            cmd = 'set_volume -up 2' if up else 'set_volume -dn 2'
+            try:
+                async with moode.session.get(
+                    moode.base_url + '/command/',
+                    params={'cmd': cmd}, timeout=3
+                ) as response:
+                    result = await response.json(content_type=None)
+                if (result.get('source') != 'soloist'
+                        or not result.get('can_volume')
+                        or 'alert' in result):
+                    raise RuntimeError('Soloist volume change failed')
+                volume = int(result['volume'])
+                self.logger.info('Spotify Soloist volume: %s%%', volume)
+                boundary = 'max' if up and volume >= 100 else ('min' if down and volume <= 0 else None)
+                return VolumeActionResult(True, error_pb.Code.Success, boundary)
+            except Exception as exc:
+                self.logger.warning('Soloist volume: %s', exc)
+                return VolumeActionResult(False, error_pb.Code.OperationFailed)
+
         active_source = self.daemon.playback_state.last_host_source
         if active_source not in (host_pb.SOURCE_MPD, host_pb.SOURCE_BLUETOOTH):
             self.logger.debug(
